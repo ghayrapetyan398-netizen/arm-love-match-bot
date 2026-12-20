@@ -1,0 +1,72 @@
+# VPS deployment (alternative to Railway): docker compose up -d --build
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  depends_on:
+    db:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: always
+    env_file: .env
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  bot:
+    <<: *app
+    restart: always
+    command: ["python", "-m", "app"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      INPROCESS_MONITOR: "0"
+    volumes:
+      - ./logs:/app/logs
+    labels:
+      autoheal: "true"
+
+  monitor:
+    <<: *app
+    restart: always
+    command: ["python", "-m", "app.monitor"]
+    healthcheck: { disable: true }
+    volumes:
+      - ./logs:/app/logs
+      - /:/hostfs:ro          # host disk usage
+
+  backup:
+    <<: *app
+    restart: always
+    healthcheck: { disable: true }
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      BACKUP_DIR: /backups
+    entrypoint: ["/bin/sh", "-c", "while true; do python -m app.backup; sleep 86400; done"]
+    volumes:
+      - ./backups:/backups
+      - ./logs:/app/logs
+
+  autoheal:                   # restarts the bot container if its healthcheck turns unhealthy (hang)
+    image: willfarrell/autoheal:latest
+    restart: always
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  pgdata:

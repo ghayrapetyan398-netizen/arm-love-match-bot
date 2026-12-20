@@ -1,0 +1,4 @@
+aiogram>=3.13,<4
+asyncpg>=0.30
+psutil>=5.9
+aiohttp>=3.9
